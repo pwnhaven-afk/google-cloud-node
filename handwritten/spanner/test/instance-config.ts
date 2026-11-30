@@ -183,12 +183,15 @@ describe('InstanceConfig', () => {
         callback(null);
       };
 
-      cache.set(instanceConfig.id, instanceConfig);
-      assert.strictEqual(cache.get(instanceConfig.id), instanceConfig);
+      cache.set(instanceConfig.formattedName_, instanceConfig);
+      assert.strictEqual(
+        cache.get(instanceConfig.formattedName_),
+        instanceConfig,
+      );
 
       instanceConfig.delete(err => {
         assert.ifError(err);
-        assert.strictEqual(cache.has(instanceConfig.id), false);
+        assert.strictEqual(cache.has(instanceConfig.formattedName_), false);
         done();
       });
     });

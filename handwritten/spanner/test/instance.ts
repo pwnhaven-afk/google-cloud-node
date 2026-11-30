@@ -599,12 +599,12 @@ describe('Instance', () => {
         callback(null);
       };
 
-      cache.set(instance.id, instance);
-      assert.strictEqual(cache.get(instance.id), instance);
+      cache.set(instance.formattedName_, instance);
+      assert.strictEqual(cache.get(instance.formattedName_), instance);
 
       instance.delete(err => {
         assert.ifError(err);
-        assert.strictEqual(cache.has(instance.id), false);
+        assert.strictEqual(cache.has(instance.formattedName_), false);
         done();
       });
     });

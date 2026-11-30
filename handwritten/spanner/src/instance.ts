@@ -1082,12 +1082,11 @@ class Instance extends common.GrpcServiceObject {
             headers: this.commonHeaders_,
           },
           (err, resp) => {
-            if (!err) {
-              for (const [key, instance] of this.parent.instances_) {
-                if (instance === this) {
-                  this.parent.instances_.delete(key);
-                }
-              }
+            if (
+              !err &&
+              this.parent.instances_.get(this.formattedName_) === this
+            ) {
+              this.parent.instances_.delete(this.formattedName_);
             }
             callback!(err, resp!);
           },
