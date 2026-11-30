@@ -436,7 +436,11 @@ class InstanceConfig extends common.GrpcServiceObject {
       },
       (err, resp) => {
         if (!err) {
-          this.parent.instanceConfigs_.delete(this.id);
+          for (const [key, instanceConfig] of this.parent.instanceConfigs_) {
+            if (instanceConfig === this) {
+              this.parent.instanceConfigs_.delete(key);
+            }
+          }
         }
         callback!(err, resp!);
       },

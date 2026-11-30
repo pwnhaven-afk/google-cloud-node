@@ -1664,7 +1664,7 @@ class Spanner extends GrpcService {
     if (!name) {
       throw new GoogleError('A name is required to access an Instance object.');
     }
-    const key = name.split('/').pop()!;
+    const key = Instance.formatName_(this.projectId, name);
     if (!this.instances_.has(key)) {
       this.instances_.set(key, new Instance(this, name));
     }
@@ -1692,7 +1692,7 @@ class Spanner extends GrpcService {
         'A name is required to access an InstanceConfig object.',
       );
     }
-    const key = name.split('/').pop()!;
+    const key = InstanceConfig.formatName_(this.projectId, name);
     if (!this.instanceConfigs_.has(key)) {
       this.instanceConfigs_.set(key, new InstanceConfig(this, name));
     }
@@ -1949,7 +1949,7 @@ class Spanner extends GrpcService {
             projectId,
           );
         }
-        this.instances_.forEach(instance => {
+        for (const [key, instance] of Array.from(this.instances_.entries())) {
           instance.formattedName_ = replaceProjectIdToken(
             instance.formattedName_,
             projectId,
@@ -1982,7 +1982,40 @@ class Spanner extends GrpcService {
                 );
             }
           });
-        });
+          if (key.includes('{{projectId}}')) {
+            const resolvedKey = replaceProjectIdToken(key, projectId);
+            this.instances_.delete(key);
+            if (!this.instances_.has(resolvedKey)) {
+              this.instances_.set(resolvedKey, instance);
+            }
+          }
+        }
+        for (const [key, instanceConfig] of Array.from(
+          this.instanceConfigs_.entries(),
+        )) {
+          instanceConfig.formattedName_ = replaceProjectIdToken(
+            instanceConfig.formattedName_,
+            projectId,
+          );
+          if (
+            instanceConfig.resourceHeader_?.[CLOUD_RESOURCE_HEADER]?.includes(
+              '{{projectId}}',
+            )
+          ) {
+            instanceConfig.resourceHeader_[CLOUD_RESOURCE_HEADER] =
+              replaceProjectIdToken(
+                instanceConfig.resourceHeader_[CLOUD_RESOURCE_HEADER],
+                projectId,
+              );
+          }
+          if (key.includes('{{projectId}}')) {
+            const resolvedKey = replaceProjectIdToken(key, projectId);
+            this.instanceConfigs_.delete(key);
+            if (!this.instanceConfigs_.has(resolvedKey)) {
+              this.instanceConfigs_.set(resolvedKey, instanceConfig);
+            }
+          }
+        }
         this.projectIdReplaced_ = true;
       }
       config.headers = extend(true, {}, config.headers);

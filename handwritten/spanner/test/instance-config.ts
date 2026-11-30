@@ -193,6 +193,26 @@ describe('InstanceConfig', () => {
       });
     });
 
+    it('should remove only this InstanceConfig from the cache when keyed by formattedName_', done => {
+      const cache = instanceConfig.parent.instanceConfigs_;
+      const otherConfig = {} as typeof instanceConfig;
+      const otherKey = `projects/other-project/instanceConfigs/${instanceConfig.id}`;
+
+      instanceConfig.request = (config, callback) => {
+        callback(null);
+      };
+
+      cache.set(instanceConfig.formattedName_, instanceConfig);
+      cache.set(otherKey, otherConfig);
+
+      instanceConfig.delete(err => {
+        assert.ifError(err);
+        assert.strictEqual(cache.has(instanceConfig.formattedName_), false);
+        assert.strictEqual(cache.get(otherKey), otherConfig);
+        done();
+      });
+    });
+
     it('should accept gaxOptions', done => {
       const gaxOptions = {};
 
