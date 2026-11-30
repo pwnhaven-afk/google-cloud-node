@@ -19,7 +19,7 @@ import {Readable, Transform} from 'stream';
 import * as through from 'through2';
 import {protos} from '@google-cloud/spanner-api';
 import {DeadlineError, isRetryableInternalError} from './transaction-runner';
-import {getNextRetryDelayMs} from './common';
+import {DEFAULT_TOTAL_TIMEOUT_MS, getNextRetryDelayMs} from './common';
 
 type IMutationGroup = protos.google.spanner.v1.BatchWriteRequest.IMutationGroup;
 type IBatchWriteResponse = protos.google.spanner.v1.IBatchWriteResponse;
@@ -46,8 +46,6 @@ interface BatchWriteState {
   startTime: number;
   terminated: boolean;
 }
-
-const DEFAULT_TOTAL_TIMEOUT_MS = 3600000; // 1 hour
 
 /**
  * Checks whether an error is eligible for retry.

@@ -159,13 +159,16 @@ export function getCommonHeaders(
 }
 
 // Default retry/backoff parameters from spanner_client_config.json
+export const DEFAULT_TOTAL_TIMEOUT_MS = 3600000; // 1 hour
 const DEFAULT_INITIAL_RETRY_DELAY_MS = 100;
 const DEFAULT_MAX_RETRY_DELAY_MS = 60000;
 const DEFAULT_RETRY_DELAY_MULTIPLIER = 1.3;
+const MAX_SET_TIMEOUT_MS = 2147483647; // 2^31 - 1 (Node.js setTimeout limit)
 
 /**
  * Extracts server-supplied retry delay (in ms) from `google.rpc.retryinfo-bin`
- * trailing metadata if present, otherwise computes jittered exponential backoff.
+ * trailing metadata if present and positive (capped to maxDelay), otherwise
+ * computes jittered exponential backoff.
  */
 export function getNextRetryDelayMs(
   err: grpc.ServiceError,
@@ -174,6 +177,15 @@ export function getNextRetryDelayMs(
     NonNullable<NonNullable<CallOptions['retry']>['backoffSettings']>
   >,
 ): number {
+  const initialDelay =
+    backoffSettings?.initialRetryDelayMillis ?? DEFAULT_INITIAL_RETRY_DELAY_MS;
+  const maxDelay = Math.min(
+    backoffSettings?.maxRetryDelayMillis ?? DEFAULT_MAX_RETRY_DELAY_MS,
+    MAX_SET_TIMEOUT_MS,
+  );
+  const multiplier =
+    backoffSettings?.retryDelayMultiplier ?? DEFAULT_RETRY_DELAY_MULTIPLIER;
+
   try {
     const retryInfoValues = err?.metadata?.get?.(RETRY_INFO_BIN);
     if (retryInfoValues && retryInfoValues.length > 0) {
@@ -191,8 +203,8 @@ export function getNextRetryDelayMs(
         const secondsInMs = Math.floor(Number(seconds || 0)) * 1000;
         const nanosInMs = Math.floor(Number(retryDelay.nanos || 0)) / 1e6;
         const delayMs = secondsInMs + nanosInMs;
-        if (delayMs >= 0) {
-          return delayMs;
+        if (Number.isFinite(delayMs) && delayMs > 0) {
+          return Math.min(delayMs, maxDelay);
         }
       }
     }
@@ -200,18 +212,11 @@ export function getNextRetryDelayMs(
     // Fall back to exponential backoff if RetryInfo extraction or decoding fails.
   }
 
-  const initialDelay =
-    backoffSettings?.initialRetryDelayMillis ?? DEFAULT_INITIAL_RETRY_DELAY_MS;
-  const maxDelay =
-    backoffSettings?.maxRetryDelayMillis ?? DEFAULT_MAX_RETRY_DELAY_MS;
-  const multiplier =
-    backoffSettings?.retryDelayMultiplier ?? DEFAULT_RETRY_DELAY_MULTIPLIER;
-
   const unclampedDelay =
     initialDelay * Math.pow(multiplier, Math.max(0, retryAttempt - 1));
   const cappedDelay = Math.min(maxDelay, unclampedDelay);
 
   // Jitter in [0.8 * cappedDelay, 1.2 * cappedDelay]
   const jitterFactor = 0.8 + Math.random() * 0.4;
-  return Math.floor(cappedDelay * jitterFactor);
+  return Math.min(MAX_SET_TIMEOUT_MS, Math.floor(cappedDelay * jitterFactor));
 }

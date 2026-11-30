@@ -42,7 +42,12 @@ import {
   traceConfig,
   getQueryTraceConfig,
 } from './instrument';
-import {NormalCallback, addLeaderAwareRoutingHeader} from './common';
+import {
+  DEFAULT_TOTAL_TIMEOUT_MS,
+  NormalCallback,
+  addLeaderAwareRoutingHeader,
+  getNextRetryDelayMs,
+} from './common';
 import {protos} from '@google-cloud/spanner-api';
 import spannerClient = protos.google;
 import google = protos.google;
@@ -1541,6 +1546,7 @@ export class Snapshot extends EventEmitter {
       const nthRequest = nextNthRequest(database);
 
       let completed = false;
+      let retryTimer: NodeJS.Timeout | null = null;
       const complete = (
         err: Error | null,
         rows: Rows = [],
@@ -1551,6 +1557,10 @@ export class Snapshot extends EventEmitter {
           return;
         }
         completed = true;
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
         if (err) {
           setSpanError(streamSpan, err);
         }
@@ -1621,35 +1631,57 @@ export class Snapshot extends EventEmitter {
         });
       };
 
-      const retryableCodes = [grpc.status.UNAVAILABLE];
+      const backoffSettings = gaxOptions?.retry?.backoffSettings;
+      const retryableCodes = gaxOptions?.retry?.retryCodes ?? [
+        grpc.status.UNAVAILABLE,
+      ];
+      const allowsNetworkRetries = retryableCodes.includes(
+        grpc.status.UNAVAILABLE,
+      );
       const wrappedMakeRequest = this._wrapWithIdWaiter(makeRequest);
       const startTime = Date.now();
-      const timeout = gaxOptions?.timeout ?? Infinity;
+      const hasExplicitTimeout =
+        gaxOptions?.timeout !== undefined ||
+        backoffSettings?.totalTimeoutMillis !== undefined;
+      const timeout =
+        gaxOptions?.timeout ??
+        backoffSettings?.totalTimeoutMillis ??
+        DEFAULT_TOTAL_TIMEOUT_MS;
+      const maxRetries =
+        gaxOptions?.maxRetries ??
+        backoffSettings?.maxRetries ??
+        maxResumeRetries ??
+        (hasExplicitTimeout ? Infinity : 10);
 
       const executeRequest = () => {
+        if (completed) {
+          return;
+        }
         const requestStream = this.id ? makeRequest() : wrappedMakeRequest();
 
         const onError = (err: grpc.ServiceError) => {
           const elapsed = Date.now() - startTime;
-          let maxRetries = Infinity;
-          if (maxResumeRetries !== undefined) {
-            maxRetries = maxResumeRetries;
-          } else if (timeout === Infinity) {
-            maxRetries = 10;
-          }
-          if (
-            elapsed < timeout &&
-            attempt <= maxRetries &&
-            err.code &&
-            (retryableCodes.includes(err.code) || isRetryableInternalError(err))
-          ) {
-            requestStream.removeAllListeners();
-            requestStream.on('error', () => {});
-            requestStream.destroy();
-            setImmediate(() => {
-              executeRequest();
-            });
-            return;
+          const isRetryable =
+            gaxOptions?.retry !== null &&
+            Boolean(
+              err.code &&
+              (retryableCodes.includes(err.code) ||
+                (allowsNetworkRetries && isRetryableInternalError(err))),
+            );
+          let deadlineExceeded = elapsed >= timeout;
+          if (!deadlineExceeded && attempt <= maxRetries && isRetryable) {
+            const delayMs = getNextRetryDelayMs(err, attempt, backoffSettings);
+            if (elapsed + delayMs < timeout) {
+              requestStream.removeAllListeners();
+              requestStream.on('error', () => {});
+              requestStream.destroy();
+              retryTimer = setTimeout(() => {
+                retryTimer = null;
+                executeRequest();
+              }, delayMs);
+              return;
+            }
+            deadlineExceeded = true;
           }
 
           const wasAborted = isErrorAborted(err);
@@ -1662,7 +1694,8 @@ export class Snapshot extends EventEmitter {
             });
           }
 
-          const finalError = elapsed >= timeout ? new DeadlineError(err) : err;
+          const finalError =
+            deadlineExceeded && isRetryable ? new DeadlineError(err) : err;
           complete(finalError);
         };
 

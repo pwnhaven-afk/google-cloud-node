@@ -19,6 +19,7 @@ import {Readable, Transform} from 'stream';
 import * as streamEvents from 'stream-events';
 import {grpc, CallOptions} from 'google-gax';
 import {DeadlineError, isRetryableInternalError} from './transaction-runner';
+import {DEFAULT_TOTAL_TIMEOUT_MS, getNextRetryDelayMs} from './common';
 
 import {codec, JSONOptions, Json, Field, Value} from './codec';
 import {protos} from '@google-cloud/spanner-api';
@@ -744,7 +745,12 @@ export function partialResultStream(
   requestFn: RequestFunction,
   options?: RowOptions,
 ): PartialResultStream {
-  const retryableCodes = [grpc.status.UNAVAILABLE];
+  const gaxOptions = options?.gaxOptions;
+  const backoffSettings = gaxOptions?.retry?.backoffSettings;
+  const retryableCodes = gaxOptions?.retry?.retryCodes ?? [
+    grpc.status.UNAVAILABLE,
+  ];
+  const allowsNetworkRetries = retryableCodes.includes(grpc.status.UNAVAILABLE);
   const maxQueued = 10;
   let lastResumeToken: ResumeToken | undefined;
   let lastRequestStream: Readable | undefined;
@@ -752,8 +758,15 @@ export function partialResultStream(
     ((chunk: google.spanner.v1.PartialResultSet) => void) | undefined;
   let endListener: (() => void) | undefined;
   let errorListener: ((err: grpc.ServiceError) => void) | undefined;
+  let retryTimer: NodeJS.Timeout | null = null;
+  let retryCount = 0;
   const startTime = Date.now();
-  const timeout = options?.gaxOptions?.timeout ?? Infinity;
+  const timeout =
+    gaxOptions?.timeout ??
+    backoffSettings?.totalTimeoutMillis ??
+    DEFAULT_TOTAL_TIMEOUT_MS;
+  const maxRetries =
+    gaxOptions?.maxRetries ?? backoffSettings?.maxRetries ?? Infinity;
 
   const chunkQueue: google.spanner.v1.PartialResultSet[] = [];
   const partialResultStreamInstance = new PartialResultStream(options);
@@ -868,8 +881,16 @@ export function partialResultStream(
     }
   };
 
+  const clearRetryTimer = (): void => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
   const flushAndDestroy = (err: Error): void => {
     isDestroyed = true;
+    clearRetryTimer();
     destroyRequestStream(false);
     if (!userStream.destroyed && userStream.writable) {
       while (chunkQueue.length > 0) {
@@ -907,6 +928,7 @@ export function partialResultStream(
         lastResumeToken = chunk.resumeToken;
         safeToRetry = true;
         withoutCheckpointCount = 0;
+        retryCount = 0;
       } else if (!chunk.last) {
         withoutCheckpointCount++;
       }
@@ -928,7 +950,7 @@ export function partialResultStream(
         return;
       }
       destroyRequestStream(false);
-      setImmediate(() => retry(err));
+      retry(err);
     };
 
     lastRequestStream.on('data', dataListener);
@@ -937,7 +959,7 @@ export function partialResultStream(
   };
 
   const retry = (err: grpc.ServiceError): void => {
-    if (isDestroyed || userStream.destroyed) {
+    if (isDestroyed || userStream.destroyed || retryTimer !== null) {
       return;
     }
 
@@ -947,14 +969,23 @@ export function partialResultStream(
       return;
     }
 
-    if (
-      !(
+    const isRetryable =
+      gaxOptions?.retry !== null &&
+      Boolean(
         err.code &&
-        (retryableCodes.includes(err.code) || isRetryableInternalError(err))
-      ) ||
-      !safeToRetry
-    ) {
+        (retryableCodes.includes(err.code) ||
+          (allowsNetworkRetries && isRetryableInternalError(err))),
+      );
+
+    if (!isRetryable || !safeToRetry || retryCount >= maxRetries) {
       flushAndDestroy(err);
+      return;
+    }
+
+    retryCount++;
+    const delayMs = getNextRetryDelayMs(err, retryCount, backoffSettings);
+    if (elapsed + delayMs >= timeout) {
+      flushAndDestroy(new DeadlineError(err));
       return;
     }
 
@@ -966,12 +997,18 @@ export function partialResultStream(
     }
     withoutCheckpointCount = 0;
 
-    makeRequest();
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (!isDestroyed && !userStream.destroyed) {
+        makeRequest();
+      }
+    }, delayMs);
   };
 
   userStream.once('reading', makeRequest);
   userStream.once('close', () => {
     isDestroyed = true;
+    clearRetryTimer();
     destroyRequestStream(false);
     chunkQueue.length = 0;
   });

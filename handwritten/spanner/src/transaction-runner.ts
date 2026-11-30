@@ -155,21 +155,34 @@ export abstract class Runner<T> {
    * @returns {number} Delay in milliseconds.
    */
   getNextDelay(err: grpc.ServiceError): number {
-    const retryInfo = err.metadata && err.metadata.get(RETRY_INFO_BIN);
+    try {
+      const retryInfo = err.metadata && err.metadata.get(RETRY_INFO_BIN);
 
-    if (retryInfo && retryInfo.length) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const {retryDelay} = (RetryInfo as any).decode(retryInfo[0]);
-      let {seconds} = retryDelay;
+      if (retryInfo && retryInfo.length) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const {retryDelay} = (RetryInfo as any).decode(retryInfo[0]);
+        if (retryDelay) {
+          let {seconds} = retryDelay;
 
-      if (typeof seconds !== 'number') {
-        seconds = seconds.toNumber();
+          if (
+            seconds &&
+            typeof seconds !== 'number' &&
+            typeof seconds.toNumber === 'function'
+          ) {
+            seconds = seconds.toNumber();
+          }
+
+          const secondsInMs = Math.floor(Number(seconds || 0)) * 1000;
+          const nanosInMs = Math.floor(Number(retryDelay.nanos || 0)) / 1e6;
+          const delayMs = secondsInMs + nanosInMs;
+
+          if (Number.isFinite(delayMs) && delayMs > 0) {
+            return Math.min(delayMs, 2147483647);
+          }
+        }
       }
-
-      const secondsInMs = Math.floor(seconds) * 1000;
-      const nanosInMs = Math.floor(retryDelay.nanos) / 1e6;
-
-      return secondsInMs + nanosInMs;
+    } catch {
+      // Fall back to exponential backoff if RetryInfo decoding fails.
     }
 
     // Max backoff should be 32 seconds.
@@ -248,6 +261,10 @@ export abstract class Runner<T> {
       this.attempts += 1;
 
       const delay = this.getNextDelay(lastError);
+      const elapsed = Date.now() - start;
+      if (elapsed >= timeout || elapsed + delay >= timeout) {
+        break;
+      }
       await new Promise(resolve => setTimeout(resolve, delay));
     }
 
