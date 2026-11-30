@@ -161,6 +161,11 @@ describe('InstanceConfig', () => {
       instanceConfig.parent = SPANNER;
     });
 
+    afterEach(() => {
+      // SPANNER is shared across tests, so don't leak cache entries.
+      SPANNER.instanceConfigs_.clear();
+    });
+
     it('should make the correct request', done => {
       instanceConfig.request = (config, callback: Function) => {
         assert.strictEqual(config.client, 'InstanceAdminClient');
@@ -194,14 +199,52 @@ describe('InstanceConfig', () => {
     });
 
     it('should accept gaxOptions', done => {
-      const gaxOptions = {};
+      const gaxOptions = {timeout: 1000};
 
       instanceConfig.request = (config, callback: Function) => {
-        assert.deepStrictEqual(config.gaxOpts, gaxOptions);
+        assert.strictEqual(config.gaxOpts, gaxOptions);
+        assert.deepStrictEqual(config.reqOpts, {
+          name: instanceConfig.formattedName_,
+        });
         callback(); // done()
       };
 
-      instanceConfig.delete(gaxOptions, done);
+      instanceConfig.delete({gaxOpts: gaxOptions}, done);
+    });
+
+    it('should not remove the InstanceConfig from the cache on error', done => {
+      const cache = instanceConfig.parent.instanceConfigs_;
+      const error = new Error('Error.');
+      cache.set(instanceConfig.id, instanceConfig);
+
+      instanceConfig.request = (config, callback: Function) => {
+        callback(error);
+      };
+
+      instanceConfig.delete(err => {
+        assert.strictEqual(err, error);
+        assert.strictEqual(cache.get(instanceConfig.id), instanceConfig);
+        done();
+      });
+    });
+
+    it('should treat null options as empty options', done => {
+      const cache = instanceConfig.parent.instanceConfigs_;
+      cache.set(instanceConfig.id, instanceConfig);
+
+      instanceConfig.request = (config, callback: Function) => {
+        assert.deepStrictEqual(config.reqOpts, {
+          name: instanceConfig.formattedName_,
+        });
+        assert.deepStrictEqual(config.gaxOpts, {});
+        callback(null);
+      };
+
+      instanceConfig.delete(null as unknown as {}, err => {
+        assert.ifError(err);
+        assert.strictEqual(cache.has(instanceConfig.id), false);
+        done();
+      });
     });
 
     it('should preserve validateOnly when etag is omitted and keep cache entry', done => {

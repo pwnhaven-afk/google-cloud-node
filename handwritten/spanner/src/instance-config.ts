@@ -364,7 +364,16 @@ class InstanceConfig extends common.GrpcServiceObject {
    * @see {@link v1.InstanceAdminClient#deleteInstanceConfig}
    * @see [DeleteInstanceConfig API Documentation](https://cloud.google.com/spanner/docs/reference/rpc/google.spanner.admin.instance.v1#google.spanner.admin.instance.v1.InstanceAdmin.DeleteInstanceConfig)
    *
-   * @param {object} [gaxOptions] Request configuration options,
+   * @param {object} [config] Request options.
+   * @param {string} [config.etag] Used for optimistic concurrency control. If
+   *     provided, the instance config is only deleted when the etag matches
+   *     the current etag of the instance config; otherwise the request fails.
+   *     If omitted, the instance config is deleted without checking its
+   *     current state.
+   * @param {boolean} [config.validateOnly] If `true`, the request is only
+   *     validated and the instance config is **not** deleted. The
+   *     {@link InstanceConfig} object is also kept in the local cache.
+   * @param {object} [config.gaxOpts] Request configuration options,
    *     See {@link https://googleapis.dev/nodejs/google-gax/latest/interfaces/CallOptions.html|CallOptions}
    *     for more details.
    * @param {DeleteInstanceConfigCallback} [callback] Callback function.
@@ -390,6 +399,23 @@ class InstanceConfig extends common.GrpcServiceObject {
    * //-
    * instanceConfig.delete().then(function(data) {
    *   const apiResponse = data[0];
+   * });
+   *
+   * //-
+   * // Validate the request without deleting the instance config.
+   * //-
+   * instanceConfig.delete({validateOnly: true}).then(function(data) {
+   *   // The instance config still exists.
+   * });
+   *
+   * //-
+   * // Only delete the instance config if it has not been modified since it
+   * // was last read, and set a request timeout.
+   * //-
+   * const [metadata] = await instanceConfig.get();
+   * await instanceConfig.delete({
+   *   etag: metadata.etag,
+   *   gaxOpts: {timeout: 60000},
    * });
    * ```
    */

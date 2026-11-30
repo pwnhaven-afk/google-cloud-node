@@ -2109,6 +2109,25 @@ describe('Spanner', () => {
         .exists();
       assert.strictEqual(doesExist, false);
     });
+
+    it('should not delete the instance config when validateOnly is true', async function () {
+      if (IS_EMULATOR_ENABLED) {
+        this.skip();
+      }
+      // validateOnly without etag.
+      await instanceConfig.delete({validateOnly: true, gaxOpts: GAX_OPTIONS});
+      assert.strictEqual(await instanceConfig.exists(), true);
+
+      // validateOnly with a matching etag.
+      const [metadata] = await instanceConfig.get();
+      await instanceConfig.delete({
+        etag: metadata.etag!,
+        validateOnly: true,
+        gaxOpts: GAX_OPTIONS,
+      });
+      assert.strictEqual(await instanceConfig.exists(), true);
+      // The real delete happens in the after() hook.
+    });
   });
 
   describe('Databases', () => {
